@@ -13,3 +13,9 @@ How it works:
    multipolygons, and the nodes outside the box that kept ways use.
 
 The input must be sorted by type and id (planet files are) and zlib-compressed.
+
+## Speed
+
+Singapore box from the 2026-12-21 planet (about 90 GiB) on a SATA hard disk, Ryzen 5 5600, Windows, below-normal
+priority, one run each: osmium 1.19.1 33 min 24 s, osmcut 11 min 56 s. The outputs match element by element.
+Most of the time is the disk: the single pass ran at 145 MB/s.
