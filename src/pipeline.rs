@@ -1,4 +1,5 @@
 //! One thread reads blobs in file order, many threads unpack and scan them.
+use crate::block::NODE;
 use crate::disk::{Access, Ahead, open, read_exact_at};
 use crate::proto::{Reader, put_bytes, put_int};
 use anyhow::{Context, Result, anyhow, bail};
@@ -129,7 +130,7 @@ impl Gate {
         }
     }
     fn enter(&self, index: usize) {
-        self.busy.lock().unwrap().insert(index, 0);
+        self.busy.lock().unwrap().insert(index, NODE);
     }
     fn leave(&self, index: usize) {
         self.busy.lock().unwrap().remove(&index);

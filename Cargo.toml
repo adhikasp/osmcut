@@ -2,8 +2,11 @@
 name = "osmcut"
 version = "0.1.0"
 edition = "2024"
-description = "Cut a bounding box out of an OpenStreetMap planet file in one read"
+description = "Cut cities out of an OpenStreetMap planet file in one read"
 license = "MIT"
+repository = "https://github.com/adhikasp/osmcut"
+keywords = ["openstreetmap", "osm", "pbf", "extract"]
+categories = ["command-line-utilities", "science::geo"]
 
 [dependencies]
 anyhow = "1"
@@ -13,4 +16,3 @@ libdeflater = "1"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-debug = 1

@@ -3,6 +3,11 @@ use crate::proto::{Reader, Value, deltas, uints, zigzag};
 use anyhow::{Context, Result, bail};
 use std::sync::Arc;
 
+/// The element types, numbered as the format does and in the order they come in a file.
+pub const NODE: u8 = 0;
+pub const WAY: u8 = 1;
+pub const RELATION: u8 = 2;
+
 pub type Str = Arc<[u8]>;
 pub type Tags = Vec<(Str, Str)>;
 
@@ -36,7 +41,7 @@ pub struct Relation {
     pub id: i64,
     pub meta: Meta,
     pub tags: Tags,
-    /// (type: 0 node, 1 way, 2 relation; id; role)
+    /// (type, id, role)
     pub members: Vec<(u8, i64, Str)>,
 }
 
@@ -49,7 +54,7 @@ impl Relation {
 
 pub struct Block<'a> {
     strings: &'a [u8],
-    /// (kind 0 node / 1 way / 2 relation, group bytes)
+    /// (element type, group bytes)
     pub groups: Vec<(u8, &'a [u8])>,
     granularity: i64,
     lat_offset: i64,
@@ -96,9 +101,9 @@ impl<'a> Block<'a> {
                     let g = v.bytes()?;
                     if let Some((kind, _)) = Reader::new(g).field()? {
                         match kind {
-                            1 | 2 => b.groups.push((0, g)),
-                            3 => b.groups.push((1, g)),
-                            4 => b.groups.push((2, g)),
+                            1 | 2 => b.groups.push((NODE, g)),
+                            3 => b.groups.push((WAY, g)),
+                            4 => b.groups.push((RELATION, g)),
                             _ => {}
                         }
                     }
@@ -396,7 +401,7 @@ impl<'a> Block<'a> {
     }
 }
 
-/// The raw fields nodes, ways and relations share.
+/// The raw fields nodes, ways and relations share. What 8, 9 and 10 hold depends on the type.
 #[derive(Default)]
 struct Element<'a> {
     id: i64,

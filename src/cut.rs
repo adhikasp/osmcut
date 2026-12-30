@@ -6,7 +6,7 @@
 //!    other ways of multipolygons, and the nodes outside the box that its ways use.
 //! 3. Only the blobs that hold something missing are read again, once for all boxes.
 use crate::bbox::Bbox;
-use crate::block::{Block, Node, Relation, Way};
+use crate::block::{Block, NODE, Node, RELATION, Relation, WAY, Way};
 use crate::idset::IdSet;
 use crate::pipeline::{Gate, run, visit};
 use crate::{proto, write};
@@ -22,10 +22,6 @@ pub struct Cut {
     pub output: PathBuf,
     pub bbox: Bbox,
 }
-
-const NODE: u8 = 0;
-const WAY: u8 = 1;
-const RELATION: u8 = 2;
 
 /// Where a blob is in the file: (offset, length).
 type Place = (u64, usize);
@@ -280,10 +276,11 @@ impl Picked {
     }
 }
 
-/// Add the elements in `wanted` that `have` lacks, reading just the blobs that hold them, and
+/// Add the elements of one type in `wanted` that `have` lacks, reading just the blobs that hold them, and
 /// leave `have` sorted by id. Returns the number of blobs read.
 fn complete<'w, T: Send>(
     input: &Path,
+    kind: u8,
     index: &Index,
     have: &mut Vec<T>,
     id: impl Fn(&T) -> i64,
@@ -296,7 +293,7 @@ fn complete<'w, T: Send>(
     let places = index.blobs(&missing);
     have.extend(visit(input, &places, |data, out| {
         let block = Block::parse(data)?;
-        let mut groups = block.groups.iter();
+        let mut groups = block.groups.iter().filter(|g| g.0 == kind);
         groups.try_for_each(|&(_, g)| pick(&block, g, &missing, out))
     })?);
     have.sort_unstable_by_key(&id);
@@ -360,6 +357,7 @@ pub fn cut(input: &Path, cuts: &[Cut], threads: usize) -> Result<()> {
 
     let relation_blobs = complete(
         input,
+        RELATION,
         &found.index[RELATION as usize],
         &mut found.relations,
         |r| r.id,
@@ -368,6 +366,7 @@ pub fn cut(input: &Path, cuts: &[Cut], threads: usize) -> Result<()> {
     )?;
     let way_blobs = complete(
         input,
+        WAY,
         &found.index[WAY as usize],
         &mut found.ways,
         |w| w.id,
@@ -383,6 +382,7 @@ pub fn cut(input: &Path, cuts: &[Cut], threads: usize) -> Result<()> {
     }
     let node_blobs = complete(
         input,
+        NODE,
         &found.index[NODE as usize],
         &mut found.nodes,
         |n| n.id,

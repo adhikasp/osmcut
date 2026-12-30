@@ -1,32 +1,64 @@
 # osmcut
 
-Cuts a bounding box out of an OpenStreetMap planet file. The result holds the same elements as
-`osmium extract --strategy smart` (default options), but the big file is read once instead of three times.
+Cuts cities out of an [OpenStreetMap planet file](https://planet.openstreetmap.org), any number of them in one
+read. Each result holds the same elements as `osmium extract --strategy smart` with its default options, but the
+planet is read once instead of three times.
 
-    osmcut planet.osm.pbf city.osm.pbf --bbox WEST,SOUTH,EAST,NORTH [--threads N]
+    osmcut planet.osm.pbf singapore.osm.pbf --bbox 103.55,1.15,104.15,1.50
 
-How it works:
+    osmcut planet.osm.pbf \
+        singapore.osm.pbf  --bbox 103.55,1.15,104.15,1.50 \
+        jakarta.osm.pbf    --bbox 106.65,-6.40,107.00,-6.05 \
+        yogyakarta.osm.pbf --bbox 110.0,-8.2,110.9,-7.5
 
-1. One pass over the file keeps nodes in the box, ways that touch them and relations that touch either,
-   and notes the first id in every blob.
-2. It then seeks straight to the blobs holding what is still missing: parent relations, the other ways of
-   multipolygons, and the nodes outside the box that kept ways use.
+A box is `WEST,SOUTH,EAST,NORTH` in degrees. Each output goes with its own `--bbox`, in the same order.
+`--threads N` limits the threads that unpack and search; the default is all of them.
 
-The input must be sorted by type and id (planet files are) and zlib-compressed.
+## Install
+
+    cargo install --git https://github.com/adhikasp/osmcut
+
+It needs a recent stable Rust and a C compiler (for libdeflate). Linux, macOS and Windows.
+
+## What you get
+
+- every node in the box;
+- every way with a node in the box, whole, so also its nodes outside;
+- every relation with one of those nodes or ways as a member, and the relations above it;
+- all ways and nodes of multipolygons that touch the box.
+
+Versions, timestamps, changesets, users and the planet's replication fields come along.
+
+The input must be sorted by type and id, as planet files and most extracts are, and compressed with zlib.
+osmcut stops with a message if it is not.
+
+## How it works
+
+1. One pass over the file keeps what lies in or touches any of the boxes, and notes the first id of every blob.
+   Ways wait for the nodes before them and relations for the ways, so the order of the file does the work of
+   the extra passes.
+2. Each box picks its own from that and lists what it still misses: parent relations, the other ways of
+   multipolygons, and the nodes outside the box that its ways use.
+3. Only the blobs that hold something missing are read again, once for all boxes, 32 requests at a time so the
+   disk can order them.
+
+Two threads take turns reading 8 MB chunks ahead; on Windows they go past the system's cache.
 
 ## Speed
 
-Singapore box from the 2026-12-21 planet (96.6 GB) on a SATA hard disk, Ryzen 5 5600, Windows, below-normal
-priority, one run each, outputs identical:
+From the 2026-12-21 planet (96.6 GB) on a SATA hard disk, Ryzen 5 5600, Windows, one run each:
 
-| | Whole file | Going back for the rest | Total |
-|---|---|---|---|
-| osmium 1.19.1 | | | 33 min 24 s |
-| osmcut, one buffered reader | 666 s (145 MB/s) | 50 s | 11 min 56 s |
-| osmcut, reading ahead | 592 s (163 MB/s) | 25 s | 10 min 18 s |
+| | Boxes | Pass over the file | Going back | Total |
+|---|---|---|---|---|
+| osmium 1.19.1 | Singapore | | | 33 min 24 s |
+| osmcut | Singapore | 592 s | 25 s | 10 min 18 s |
+| osmcut | Singapore, Jakarta, Yogyakarta | 655 s | 126 s | 13 min 17 s |
 
-The hard disk is the limit. It gives 170-180 MB/s at best with any way of reading, while 12 threads get through
-640-970 MB/s when the data is already in memory. From a SATA SSD a 3 GB sample ran at 517 MB/s.
+osmcut's Singapore was compared with osmium's element by element: no differences.
 
-Two threads take turns reading 8 MB chunks ahead, past the system's cache (`src/disk.rs`), and the blobs of step 2
-are requested 32 at a time so the disk can order them.
+The hard disk is the limit: it gives 170-180 MB/s at best, while the 12 threads get through 640-970 MB/s when
+the data is already in memory.
+
+## License
+
+MIT. OpenStreetMap data itself is under the [ODbL](https://www.openstreetmap.org/copyright).
