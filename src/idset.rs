@@ -14,13 +14,15 @@ impl IdSet {
         IdSet((0..PAGES).map(|_| OnceLock::new()).collect())
     }
 
-    /// Returns true if the id was not in the set yet.
-    pub fn insert(&self, id: i64) -> bool {
+    pub fn insert(&self, id: i64) {
         let id = id as u64;
-        let page = self.0[(id >> PAGE_BITS) as usize]
+        let page = self
+            .0
+            .get((id >> PAGE_BITS) as usize)
+            .expect("ids below 0 or above 2^36 are not supported")
             .get_or_init(|| (0..1024).map(|_| AtomicU64::new(0)).collect());
         let bit = 1u64 << (id & 63);
-        page[(id >> 6 & 1023) as usize].fetch_or(bit, Relaxed) & bit == 0
+        page[(id >> 6 & 1023) as usize].fetch_or(bit, Relaxed);
     }
 
     #[inline(always)]

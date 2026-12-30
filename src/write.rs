@@ -1,4 +1,5 @@
 //! Writing the cut-out as a sorted OSM PBF file.
+use crate::bbox::Bbox;
 use crate::block::{Meta, Node, Relation, Str, Tags, Way};
 use crate::pipeline::pack;
 use crate::proto::{put_bytes, put_int, put_sint, put_varint};
@@ -7,13 +8,6 @@ use std::io::{Result, Write};
 use std::thread;
 
 const PER_BLOCK: usize = 8000;
-
-pub struct Bbox {
-    pub west: i64,
-    pub south: i64,
-    pub east: i64,
-    pub north: i64,
-}
 
 #[derive(Default)]
 struct Strings<'a> {
@@ -53,7 +47,7 @@ impl Deltas {
     }
 }
 
-fn nodes(chunk: &[Node]) -> Vec<u8> {
+fn nodes(chunk: &[&Node]) -> Vec<u8> {
     let mut s = Strings::new();
     let [
         mut id,
@@ -118,7 +112,7 @@ fn common<'a>(id: i64, tags: &'a Tags, meta: &'a Meta, s: &mut Strings<'a>) -> V
     e
 }
 
-fn ways(chunk: &[Way]) -> Vec<u8> {
+fn ways(chunk: &[&Way]) -> Vec<u8> {
     let mut s = Strings::new();
     let mut group = Vec::new();
     for w in chunk {
@@ -131,7 +125,7 @@ fn ways(chunk: &[Way]) -> Vec<u8> {
     s.block(group)
 }
 
-fn relations(chunk: &[Relation]) -> Vec<u8> {
+fn relations(chunk: &[&Relation]) -> Vec<u8> {
     let mut s = Strings::new();
     let mut group = Vec::new();
     for r in chunk {
@@ -155,9 +149,9 @@ pub fn write(
     out: &mut impl Write,
     bbox: &Bbox,
     replication: &[u8],
-    n: &[Node],
-    w: &[Way],
-    r: &[Relation],
+    node: &[&Node],
+    way: &[&Way],
+    relation: &[&Relation],
 ) -> Result<()> {
     let mut b = Vec::new();
     for (f, v) in [
@@ -183,19 +177,17 @@ pub fn write(
     header.extend_from_slice(replication);
     out.write_all(&pack("OSMHeader", &header))?;
 
-    type Job<'a> = Box<dyn Fn() -> Vec<u8> + Sync + Send + 'a>;
-    let jobs: Vec<Job> = (n
-        .chunks(PER_BLOCK)
-        .map(|c| Box::new(move || nodes(c)) as Job))
-    .chain(
-        w.chunks(PER_BLOCK)
-            .map(|c| Box::new(move || ways(c)) as Job),
-    )
-    .chain(
-        r.chunks(PER_BLOCK)
-            .map(|c| Box::new(move || relations(c)) as Job),
-    )
-    .collect();
+    type Job<'a> = Box<dyn Fn() -> Vec<u8> + Sync + 'a>;
+    let mut jobs: Vec<Job> = Vec::new();
+    for c in node.chunks(PER_BLOCK) {
+        jobs.push(Box::new(|| nodes(c)));
+    }
+    for c in way.chunks(PER_BLOCK) {
+        jobs.push(Box::new(|| ways(c)));
+    }
+    for c in relation.chunks(PER_BLOCK) {
+        jobs.push(Box::new(|| relations(c)));
+    }
     let threads = thread::available_parallelism().map_or(4, |n| n.get());
     for batch in jobs.chunks(threads * 4) {
         let packed: Vec<Vec<u8>> = thread::scope(|scope| {

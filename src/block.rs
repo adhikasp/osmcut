@@ -1,5 +1,5 @@
 //! Reading the contents of one decompressed PrimitiveBlock.
-use crate::proto::{Reader, deltas, uints, zigzag};
+use crate::proto::{Reader, Value, deltas, uints, zigzag};
 use anyhow::{Context, Result, bail};
 use std::sync::Arc;
 
@@ -38,6 +38,13 @@ pub struct Relation {
     pub tags: Tags,
     /// (type: 0 node, 1 way, 2 relation; id; role)
     pub members: Vec<(u8, i64, Str)>,
+}
+
+impl Relation {
+    pub fn is_multipolygon(&self) -> bool {
+        let kind = self.tags.iter().find(|(k, _)| &**k == b"type");
+        kind.is_some_and(|(_, v)| &**v == b"multipolygon")
+    }
 }
 
 pub struct Block<'a> {
@@ -412,9 +419,9 @@ impl<'a> Element<'a> {
                 (2, v) => e.keys = v.bytes()?,
                 (3, v) => e.vals = v.bytes()?,
                 (4, v) => e.info = v.bytes()?,
-                (8, crate::proto::Value::Bytes(b)) => e.f8 = b,
-                (9, crate::proto::Value::Bytes(b)) => e.f9 = b,
-                (10, crate::proto::Value::Bytes(b)) => e.f10 = b,
+                (8, Value::Bytes(b)) => e.f8 = b,
+                (9, Value::Bytes(b)) => e.f9 = b,
+                (10, Value::Bytes(b)) => e.f10 = b,
                 _ => {}
             }
         }
