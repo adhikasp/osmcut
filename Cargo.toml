@@ -1,0 +1,16 @@
+[package]
+name = "osmcut"
+version = "0.1.0"
+edition = "2024"
+description = "Cut a bounding box out of an OpenStreetMap planet file in one read"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+libdeflater = "1"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 1

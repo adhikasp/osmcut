@@ -1,0 +1,9 @@
+[settings]
+idiomatic_version_file_enable_tools = ["rust"]
+
+[tools]
+mr-boxington = "2.6.1"
+
+[wrappers.cargo]
+command = "mbx"
+env = { MBX_CARGO_SHIM_MODE = "1" }
