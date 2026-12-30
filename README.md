@@ -16,6 +16,17 @@ The input must be sorted by type and id (planet files are) and zlib-compressed.
 
 ## Speed
 
-Singapore box from the 2026-12-21 planet (about 90 GiB) on a SATA hard disk, Ryzen 5 5600, Windows, below-normal
-priority, one run each: osmium 1.19.1 33 min 24 s, osmcut 11 min 56 s. The outputs match element by element.
-Most of the time is the disk: the single pass ran at 145 MB/s.
+Singapore box from the 2026-12-21 planet (96.6 GB) on a SATA hard disk, Ryzen 5 5600, Windows, below-normal
+priority, one run each, outputs identical:
+
+| | Whole file | Going back for the rest | Total |
+|---|---|---|---|
+| osmium 1.19.1 | | | 33 min 24 s |
+| osmcut, one buffered reader | 666 s (145 MB/s) | 50 s | 11 min 56 s |
+| osmcut, reading ahead | 592 s (163 MB/s) | 25 s | 10 min 18 s |
+
+The hard disk is the limit. It gives 170-180 MB/s at best with any way of reading, while 12 threads get through
+640-970 MB/s when the data is already in memory. From a SATA SSD a 3 GB sample ran at 517 MB/s.
+
+Two threads take turns reading 8 MB chunks ahead, past the system's cache (`src/disk.rs`), and the blobs of step 2
+are requested 32 at a time so the disk can order them.

@@ -1,9 +1,9 @@
 //! One thread reads blobs in file order, many threads unpack and scan them.
+use crate::disk::{Access, Ahead, open, read_exact_at};
 use crate::proto::{Reader, put_bytes, put_int};
 use anyhow::{Context, Result, anyhow, bail};
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -13,29 +13,13 @@ use std::thread;
 pub struct Blob {
     pub index: usize,
     pub offset: u64,
+    /// Length in the file, header included.
+    pub len: usize,
     pub header: bool,
     data: Vec<u8>,
 }
 
-/// Where the reader goes: the whole file, or only the blobs at these (sorted) offsets.
-pub enum Plan<'a> {
-    Everything,
-    Only(&'a [u64]),
-}
-
-pub fn open(path: &Path) -> Result<File> {
-    let mut o = File::options();
-    o.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        o.custom_flags(0x0800_0000); // FILE_FLAG_SEQUENTIAL_SCAN
-    }
-    o.open(path)
-        .with_context(|| format!("cannot open {}", path.display()))
-}
-
-fn read_blob(r: &mut impl Read, index: usize, offset: u64) -> Result<Option<(Blob, u64)>> {
+fn read_blob(r: &mut impl Read, index: usize, offset: u64) -> Result<Option<Blob>> {
     let mut len = [0; 4];
     match r.read_exact(&mut len) {
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
@@ -59,16 +43,19 @@ fn read_blob(r: &mut impl Read, index: usize, offset: u64) -> Result<Option<(Blo
     if size > 32 << 20 {
         bail!("blob of {size} bytes at {offset} is over the format's limit");
     }
-    let mut data = vec![0; size];
-    r.read_exact(&mut data)
-        .context("file ends in the middle of a blob")?;
+    let mut data = Vec::with_capacity(size);
+    r.take(size as u64).read_to_end(&mut data)?;
+    if data.len() < size {
+        bail!("file ends in the middle of a blob");
+    }
     let blob = Blob {
         index,
         offset,
+        len: 4 + n + size,
         header: kind == b"OSMHeader",
         data,
     };
-    Ok(Some((blob, offset + 4 + n as u64 + size as u64)))
+    Ok(Some(blob))
 }
 
 pub fn unpack(blob: &Blob, out: &mut Vec<u8>, z: &mut libdeflater::Decompressor) -> Result<()> {
@@ -150,16 +137,15 @@ impl Gate {
     }
 }
 
-/// Run `work` over the blobs on `threads` threads; returns each thread's state.
+/// Run `work` over all the blobs of the file on `threads` threads; returns each thread's state.
 pub fn run<S: Send>(
     path: &Path,
-    plan: Plan,
     threads: usize,
     progress: impl Fn(u64) + Send,
     init: impl Fn() -> S + Sync,
     work: impl Fn(&mut S, &Blob, &[u8], &Gate) -> Result<()> + Sync,
 ) -> Result<Vec<S>> {
-    let file = open(path)?;
+    let file = Ahead::new(path)?;
     let gate = Gate::default();
     let (tx, rx) = sync_channel::<Blob>(threads * 16);
     let rx = Mutex::new(rx);
@@ -183,7 +169,7 @@ pub fn run<S: Send>(
                 })
             })
             .collect();
-        let read = read(file, plan, progress, |b| {
+        let read = read(file, progress, |b| {
             tx.send(b).is_ok() && alive.load(Ordering::Relaxed) == threads
         });
         drop(tx);
@@ -218,36 +204,47 @@ fn worker<S>(
     Ok(state)
 }
 
-fn read(file: File, plan: Plan, progress: impl Fn(u64), send: impl Fn(Blob) -> bool) -> Result<()> {
-    match plan {
-        Plan::Everything => {
-            let mut r = BufReader::with_capacity(8 << 20, file);
-            let (mut index, mut offset) = (0, 0);
-            while let Some((blob, end)) = read_blob(&mut r, index, offset)? {
-                if !send(blob) {
-                    break;
-                }
-                (index, offset) = (index + 1, end);
-                progress(offset);
-            }
+fn read(mut file: Ahead, progress: impl Fn(u64), send: impl Fn(Blob) -> bool) -> Result<()> {
+    let (mut index, mut offset) = (0, 0);
+    while let Some(blob) = read_blob(&mut file, index, offset)? {
+        (index, offset) = (index + 1, offset + blob.len as u64);
+        if !send(blob) {
+            break;
         }
-        Plan::Only(offsets) => {
-            let mut r = BufReader::with_capacity(256 << 10, file);
-            let mut at = 0;
-            for (index, &offset) in offsets.iter().enumerate() {
-                if offset != at {
-                    // Stays inside the buffer when it can.
-                    r.seek_relative(offset as i64 - at as i64)?;
-                }
-                let (blob, end) =
-                    read_blob(&mut r, index, offset)?.context("indexed blob is gone")?;
-                at = end;
-                if !send(blob) {
-                    break;
-                }
-            }
-            r.seek(SeekFrom::Start(0))?;
-        }
+        progress(offset);
     }
     Ok(())
+}
+
+/// Run `work` over just the blobs at these places (offset, length). Many are asked for at once,
+/// so a hard disk can pick the shortest way between them.
+pub fn visit<T: Send>(
+    path: &Path,
+    places: &[(u64, usize)],
+    work: impl Fn(&[u8], &mut Vec<T>) -> Result<()> + Sync,
+) -> Result<Vec<T>> {
+    const AT_ONCE: usize = 32;
+    let taken = AtomicUsize::new(0);
+    let one = || {
+        let file = open(path, Access::Random)?;
+        let (mut out, mut raw, mut buf) = (Vec::new(), Vec::new(), Vec::new());
+        let mut z = libdeflater::Decompressor::new();
+        while let Some(&(offset, len)) = places.get(taken.fetch_add(1, Ordering::Relaxed)) {
+            raw.resize(len, 0);
+            read_exact_at(&file, &mut raw, offset)
+                .map_err(anyhow::Error::from)
+                .and_then(|()| read_blob(&mut &raw[..], 0, offset)?.context("indexed blob is gone"))
+                .and_then(|blob| unpack(&blob, &mut buf, &mut z))
+                .and_then(|()| work(&buf, &mut out))
+                .with_context(|| format!("in the blob at byte {offset}"))?;
+        }
+        Ok(out)
+    };
+    thread::scope(|scope| {
+        let threads: Vec<_> = (0..AT_ONCE.min(places.len()))
+            .map(|_| scope.spawn(one))
+            .collect();
+        let all: Result<Vec<Vec<T>>> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        Ok(all?.into_iter().flatten().collect())
+    })
 }

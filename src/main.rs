@@ -6,6 +6,7 @@
 //! 2. Then jump straight to the few blobs with what is still missing: parent relations,
 //!    the other ways of multipolygons, and the nodes outside the box that kept ways use.
 mod block;
+mod disk;
 mod idset;
 mod pipeline;
 mod proto;
@@ -14,7 +15,7 @@ mod write;
 use anyhow::{Context, Result, bail, ensure};
 use block::{Block, Node, Relation, Way};
 use idset::IdSet;
-use pipeline::{Plan, run};
+use pipeline::{run, visit};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -80,21 +81,21 @@ fn args() -> Result<Args> {
     })
 }
 
-/// The blobs of one element type, as (first id, file offset), sorted.
+/// The blobs of one element type, as (first id, file offset, length), sorted.
 #[derive(Default)]
-struct Index(Vec<(i64, u64)>);
+struct Index(Vec<(i64, u64, usize)>);
 
 impl Index {
-    /// Offsets of the blobs that would hold these ids, in file order.
-    fn blobs(&self, ids: &HashSet<i64>) -> Vec<u64> {
-        let mut at: Vec<u64> = ids
+    /// Places of the blobs that would hold these ids, in file order.
+    fn blobs(&self, ids: &HashSet<i64>) -> Vec<(u64, usize)> {
+        let mut at: Vec<(u64, usize)> = ids
             .iter()
             .filter_map(|&id| {
                 self.0
-                    .partition_point(|&(first, _)| first <= id)
+                    .partition_point(|&(first, ..)| first <= id)
                     .checked_sub(1)
             })
-            .map(|i| self.0[i].1)
+            .map(|i| (self.0[i].1, self.0[i].2))
             .collect();
         at.sort_unstable();
         at.dedup();
@@ -105,7 +106,7 @@ impl Index {
 /// What one thread found in the big pass.
 #[derive(Default)]
 struct Found {
-    index: [Vec<(i64, u64)>; 3],
+    index: [Vec<(i64, u64, usize)>; 3],
     nodes: Vec<Node>,
     ways: Vec<Way>,
     relations: Vec<Relation>,
@@ -153,21 +154,14 @@ fn fetch<T: Send>(
     pick: impl Fn(&Block, &[u8], &mut Vec<T>) -> Result<()> + Sync,
 ) -> Result<(Vec<T>, usize)> {
     let blobs = index.blobs(ids);
-    let found = run(
-        &a.input,
-        Plan::Only(&blobs),
-        a.threads,
-        |_| {},
-        Vec::new,
-        |out, _, data, _| {
-            let block = Block::parse(data)?;
-            block
-                .groups
-                .iter()
-                .try_for_each(|&(_, g)| pick(&block, g, out))
-        },
-    )?;
-    Ok((found.into_iter().flatten().collect(), blobs.len()))
+    let found = visit(&a.input, &blobs, |data, out| {
+        let block = Block::parse(data)?;
+        block
+            .groups
+            .iter()
+            .try_for_each(|&(_, g)| pick(&block, g, out))
+    })?;
+    Ok((found, blobs.len()))
 }
 
 fn cut(a: &Args) -> Result<()> {
@@ -190,7 +184,6 @@ fn cut(a: &Args) -> Result<()> {
     };
     let found = run(
         &a.input,
-        Plan::Everything,
         a.threads,
         progress,
         Found::default,
@@ -211,7 +204,7 @@ fn cut(a: &Args) -> Result<()> {
                     } else {
                         0
                     };
-                    f.index[kind as usize].push((first, blob.offset));
+                    f.index[kind as usize].push((first, blob.offset, blob.len));
                 }
             }
             for &(kind, group) in &block.groups {
@@ -267,7 +260,7 @@ fn cut(a: &Args) -> Result<()> {
         header.extend(f.header);
     }
     for i in &mut index {
-        i.0.sort_unstable_by_key(|&(_, offset)| offset);
+        i.0.sort_unstable_by_key(|&(_, offset, _)| offset);
         ensure!(
             i.0.is_sorted(),
             "the file is not sorted by type and id; sort it with `osmium sort` first"
