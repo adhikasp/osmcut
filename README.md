@@ -18,7 +18,11 @@ A box is `WEST,SOUTH,EAST,NORTH` in degrees. Each output goes with its own `--bb
 
     cargo install --git https://github.com/adhikasp/osmcut
 
-It needs a recent stable Rust and a C compiler (for libdeflate). Linux, macOS and Windows.
+It needs a recent stable Rust and a C compiler (for libdeflate). Tested on Linux. For Windows, cross-compile from
+Linux with mingw-w64:
+
+    rustup target add x86_64-pc-windows-gnu
+    cargo build --release --target x86_64-pc-windows-gnu
 
 ## What you get
 
